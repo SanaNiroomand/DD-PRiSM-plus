@@ -220,9 +220,16 @@ def restrict_to_known(frame, data, drug_cols=("NSC",), cell_col="CELLNAME",
     drugs that actually have a signature, instead of crashing on the rest.
     """
     mask = frame[cell_col].isin(data.cell_index)
-    for col in drug_cols:
-        if col in frame.columns:
-            mask = mask & frame[col].isin(data.drug_index)
+    if getattr(data, "cell_matched", False):
+        known = data.known_cellmatched
+        for col in drug_cols:
+            if col in frame.columns:
+                mask = mask & [(int(n), c) in known
+                               for n, c in zip(frame[col], frame[cell_col])]
+    else:
+        for col in drug_cols:
+            if col in frame.columns:
+                mask = mask & frame[col].isin(data.drug_index)
     kept = frame[mask].reset_index(drop=True)
     dropped = len(frame) - len(kept)
     if dropped:
@@ -489,8 +496,7 @@ def extract_monotherapy_outputs(model, forward, data, frame, device,
 
     cell_rows = torch.as_tensor([data.cell_index[c] for c in frame.CELLNAME],
                                 dtype=torch.long, device=device)
-    drug_rows = torch.as_tensor([data.drug_index[d] for d in frame.NSC],
-                                dtype=torch.long, device=device)
+    drug_rows = data.fp_rows(frame.NSC, frame.CELLNAME)
     dose = torch.as_tensor(frame.CONCENTRATION.to_numpy(np.float32),
                            device=device).view(-1, 1)
 

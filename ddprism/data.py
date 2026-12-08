@@ -70,12 +70,36 @@ class MonotherapyTensorData:
             self.expression.append(block.to(self.device))
 
         self.drug_ids, feature_array = _index_and_values(fingerprints, drug_ids)
-        self.drug_index = {name: i for i, name in enumerate(self.drug_ids)}
+        # Cell-matched mode: the feature table is keyed by (NSC, cell) tuples, so
+        # the drug feature can be the drug's response IN THAT cell. Detected from
+        # the id type; default (per-drug) behaviour is untouched.
+        self.cell_matched = len(self.drug_ids) > 0 and isinstance(self.drug_ids[0], tuple)
+        if self.cell_matched:
+            self.fp_index = {(int(n), c): i for i, (n, c) in enumerate(self.drug_ids)}
+            self.known_cellmatched = set(self.fp_index.keys())
+            self.drug_index = {}
+            # one trailing zero row as the fallback for an uncovered (drug, cell)
+            feature_array = np.vstack(
+                [feature_array, np.zeros((1, feature_array.shape[1]), dtype=feature_array.dtype)])
+            self.zero_row = len(self.drug_ids)
+        else:
+            self.drug_index = {name: i for i, name in enumerate(self.drug_ids)}
         integral = feature_array.dtype.kind in "biu"
         self.fingerprints = torch.as_tensor(
             feature_array,
             dtype=torch.uint8 if integral else torch.float32).to(self.device)
         self.drug_dim = self.fingerprints.shape[1]
+
+    def fp_rows(self, drug_ids, cell_ids):
+        """Fingerprint-table row for each response. Per-drug by default; keyed by
+        (drug, cell) when the feature table is cell-matched."""
+        if not getattr(self, "cell_matched", False):
+            return torch.as_tensor([self.drug_index[d] for d in drug_ids],
+                                   dtype=torch.long).to(self.device)
+        idx, z = self.fp_index, self.zero_row
+        return torch.as_tensor(
+            [idx.get((int(d), c), z) for d, c in zip(drug_ids, cell_ids)],
+            dtype=torch.long).to(self.device)
 
     @property
     def nbytes(self):
@@ -143,8 +167,7 @@ class MonotherapyBatches:
         device = data.device
         self.cell_rows = torch.as_tensor(
             [data.cell_index[c] for c in cell_ids], dtype=torch.long).to(device)
-        self.drug_rows = torch.as_tensor(
-            [data.drug_index[d] for d in drug_ids], dtype=torch.long).to(device)
+        self.drug_rows = data.fp_rows(drug_ids, cell_ids)
         self.dose = torch.as_tensor(
             np.asarray(dose), dtype=torch.float32).to(device).view(-1, 1)
         self.viability = torch.as_tensor(

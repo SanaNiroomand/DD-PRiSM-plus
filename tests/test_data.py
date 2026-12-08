@@ -123,3 +123,32 @@ def test_batch_shapes():
     assert dose.shape == (7, 1) and y.shape == (7, 1)
     for tensor, bucket in zip(genes, model.spec.buckets):
         assert tensor.shape == (7, bucket.size, bucket.max_genes)
+
+
+def test_cell_matched_fingerprints_depend_on_cell():
+    """When the feature table is keyed by (NSC, cell), the gathered fingerprint
+    must be the drug's vector in THAT cell; default mode is unchanged."""
+    import pandas as pd
+    _, _, _, expression, _, gene_set = build()
+    from ddprism.monotherapy import MonotherapyModel
+    model = MonotherapyModel(gene_set, num_buckets=4)
+    cells = list(expression.keys())
+    rng = np.random.default_rng(1)
+    # composite (NSC, cell) feature table: distinct vector per (drug, cell)
+    keys, vecs = [], []
+    for nsc in (10, 20):
+        for c in cells[:3]:
+            keys.append((nsc, c)); vecs.append(rng.standard_normal(8).astype(np.float32))
+    frame = pd.DataFrame(np.stack(vecs), index=pd.MultiIndex.from_tuples(keys))
+    data = MonotherapyTensorData(model.spec, expression, frame)
+    assert data.cell_matched
+    # same drug, two different cells -> different fingerprint rows
+    r = data.fp_rows([10, 10], [cells[0], cells[1]])
+    assert r[0].item() != r[1].item()
+    fp = data.fingerprints[r].float().cpu().numpy()
+    np.testing.assert_allclose(fp[0], vecs[keys.index((10, cells[0]))], rtol=1e-5)
+    np.testing.assert_allclose(fp[1], vecs[keys.index((10, cells[1]))], rtol=1e-5)
+    # uncovered (drug, cell) -> zero fallback row
+    r2 = data.fp_rows([10], [cells[5]])
+    assert r2[0].item() == data.zero_row
+    np.testing.assert_allclose(data.fingerprints[r2].float().cpu().numpy()[0], np.zeros(8))
