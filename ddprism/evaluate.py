@@ -249,6 +249,7 @@ def main():
     fill = args.drug_feature_fill or config.get("drug_feature_fill", "intersect")
     restrict_to_source = (args.restrict_to_source
                           or config.get("restrict_to_source"))
+    cmf = config.get("cell_matched_features")
 
     banner(f"inputs  (device: {device})")
     data, gene_set, spec = build_data(
@@ -256,7 +257,8 @@ def main():
         args.buckets, drug_features=features,
         standardize=config.get("standardize", True),
         fill_missing=fill == "zero",
-        restrict_to_source=restrict_to_source)
+        restrict_to_source=restrict_to_source,
+        cell_matched_features=cmf)
 
     # The checkpoint is the authority on how wide the drug input has to be.
     expected = checkpoint_drug_dim(anchor)

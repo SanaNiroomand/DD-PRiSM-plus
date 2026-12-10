@@ -240,16 +240,28 @@ def restrict_to_known(frame, data, drug_cols=("NSC",), cell_col="CELLNAME",
 
 def build_data(processed, gmt_path, device, num_buckets=8, require_186=True,
                drug_features="morgan", standardize=True, fill_missing=False,
-               restrict_to_source=None):
+               restrict_to_source=None, cell_matched_features=None):
     expression = pd.read_parquet(processed / "expression_zscore.parquet")
 
     # Chem2D holds 281,264 compounds; this study touches about 51,000. Keeping
     # the rest is free for uint8 fingerprints and expensive once each drug
     # carries a float embedding, so the table is cut to what is actually used.
-    drug_ids, drug_matrix, feature_report = load_drug_features(
-        processed, drug_features, restrict=used_drug_ids(processed),
-        standardize=standardize, fill_missing=fill_missing,
-        restrict_to_source=restrict_to_source)
+    if cell_matched_features is not None:
+        # A composite feature table keyed by (NSC, cell) -- already model-ready
+        # (Morgan bits 0/1 + standardised L1000 for the matched cell). This is
+        # how 'the drug's response IN that cell' enters the model.
+        cm = pd.read_parquet(cell_matched_features)
+        drug_ids = [(int(n), str(c)) for n, c in cm.index]
+        drug_matrix = cm.to_numpy(dtype=np.float32)
+        feature_report = {"sources": [{"name": "cellmatched", "width": cm.shape[1]}],
+                          "standardized": False, "fill_missing": False,
+                          "drugs": len(cm), "width": cm.shape[1],
+                          "dtype": "float32", "spec": "cellmatched"}
+    else:
+        drug_ids, drug_matrix, feature_report = load_drug_features(
+            processed, drug_features, restrict=used_drug_ids(processed),
+            standardize=standardize, fill_missing=fill_missing,
+            restrict_to_source=restrict_to_source)
 
     # The expression matrix is indexed by DepMap ModelID (ACH-...) while every
     # response table keys on the NCI60 name ("786-0"). Re-key here, and drop the
@@ -286,9 +298,11 @@ def build_data(processed, gmt_path, device, num_buckets=8, require_186=True,
                for name in spec.names]
         for cell in expression.index
     }
-    data = MonotherapyTensorData(spec, by_cellline, drug_matrix,
-                                 drug_ids=[int(d) for d in drug_ids],
-                                 device=device)
+    data = MonotherapyTensorData(
+        spec, by_cellline, drug_matrix,
+        drug_ids=(drug_ids if cell_matched_features is not None
+                  else [int(d) for d in drug_ids]),
+        device=device)
     data.build_pathway_list(by_cellline)
     print(f"  {data.describe()}")
     return data, gene_set, spec
@@ -631,6 +645,9 @@ def main():
     parser.add_argument("--init-from", type=Path, default=None,
                         help="warm-start from a checkpoint trained on narrower "
                              "drug features; new input columns start at zero")
+    parser.add_argument("--cell-matched-features", type=Path, default=None,
+                        help="parquet of composite (NSC, CELL)-keyed drug "
+                             "features; bypasses --drug-features")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -644,7 +661,8 @@ def main():
         drug_features=args.drug_features,
         standardize=not args.no_standardize,
         fill_missing=args.drug_feature_fill == "zero",
-        restrict_to_source=args.restrict_to_source)
+        restrict_to_source=args.restrict_to_source,
+        cell_matched_features=args.cell_matched_features)
 
     stages = (["pretrain", "finetune", "combination"]
               if "all" in args.stage else list(args.stage))
@@ -669,6 +687,8 @@ def main():
         "drug_features": args.drug_features,
         "drug_feature_fill": args.drug_feature_fill,
         "restrict_to_source": args.restrict_to_source,
+        "cell_matched_features": (str(args.cell_matched_features)
+                                  if args.cell_matched_features else None),
         "drug_dim": int(data.drug_dim),
         "standardize": not args.no_standardize,
         "curve_width": args.curve_width,
